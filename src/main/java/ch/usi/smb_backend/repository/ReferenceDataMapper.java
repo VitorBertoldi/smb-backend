@@ -51,17 +51,20 @@ final class ReferenceDataMapper {
 	}
 
 	/**
-	 * The data group's lines table allows NULL in its text columns. A missing value falls back to
-	 * another one, so one incomplete row does not fail every request that loads the lines.
+	 * The data group's lines table allows NULL in its text columns: Istdaten has no visible line for
+	 * some trips (e.g. special trains, line id {@code 85:11:}), and the data group keeps that NULL
+	 * rather than inventing one. A missing category or name becomes the vehicle type, so such a trip
+	 * shows as {@code Train 35970}; a missing agency name becomes its code.
 	 */
 	static Line toLine(LineEntity row) {
-		String name = orElse(row.getName(), row.getLineId());
+		VehicleType vehicleType = enumValue(VehicleType.class, row.getVehicleType(), "lines.vehicle_type");
+		String category = orElse(row.getCategory(), vehicleType.label());
 		String agencyCode = orElse(row.getAgencyCode(), UNKNOWN_AGENCY);
 		return new Line(
 				row.getLineId(),
-				name,
-				orElse(row.getCategory(), name),
-				enumValue(VehicleType.class, row.getVehicleType(), "lines.vehicle_type"),
+				orElse(row.getName(), category),
+				category,
+				vehicleType,
 				new Operator(agencyCode, orElse(row.getAgencyName(), agencyCode)));
 	}
 

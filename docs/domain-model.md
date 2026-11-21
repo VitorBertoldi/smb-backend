@@ -436,8 +436,8 @@ question, section 13).
 | Field | Type | Notes |
 |---|---|---|
 | `id` | `String` | Operator + visible line, so unique per operator |
-| `name` | `String` | `IC1`, `S6`, `31`. **Not unique across operators** |
-| `category` | `String` | `IC`, `IR`, `S`, `B`, … |
+| `name` | `String` | `IC1`, `S6`, `31`. **Not unique across operators**. Never null: falls back to the category (see section 9) |
+| `category` | `String` | `IC`, `IR`, `S`, `B`, …. Never null: falls back to the vehicle type label, e.g. `Train` |
 | `vehicleType` | `VehicleType` | |
 | `operator` | `Operator` | |
 
@@ -446,7 +446,8 @@ question, section 13).
 Mirrors `lines.vehicle_type`. Proposed values (to confirm, section 13), from Istdaten
 `PRODUKT_ID`: `TRAIN` (Zug), `RACK_RAILWAY` (Zahnradbahn), `METRO`, `TRAM`, `BUS`, `BOAT`
 (Schiff), `FUNICULAR` (Standseilbahn), `CABLE_CAR` (Luftseilbahn). An unknown value in the
-database stops the start-up with a clear error, so it's noticed at once.
+database stops the start-up with a clear error, so it's noticed at once. `label()` gives the name for people: `Train`,
+`Rack railway`, `Cable car`.
 
 #### `NetworkType` (enum)
 
@@ -515,7 +516,7 @@ One run on one service date. The only way to reach its stop events.
 | Method | Behaviour |
 |---|---|
 | `origin()`, `destination()` | First and last stop event's station. `destination()` replaces the missing headsign |
-| `displayName()` | `category + " " + tripNumber` (`IC 712`); the line name when there's no number |
+| `displayName()` | `category + " " + tripNumber` (`IC 712`); the line name when there's no number. A trip without a visible line shows its vehicle type: `Train 35970` |
 | `existsOn(TimeBasis basis)` | `SCHEDULED`: not `extra`. `ACTUAL`: not `cancelled` |
 | `timeline(TimeBasis basis)` | Builds the `TripTimeline` for that basis; cached per basis inside the trip |
 
@@ -954,13 +955,26 @@ Each case is handled in exactly one place. Sizes are to measure on the first gol
 | Gold table / column | Class | Notes |
 |---|---|---|
 | `stations` | `Station` | `station_id` → `StationId`; `longitude`, `latitude`, `elevation` → `GeoPoint`; `is_underground` → `Level` |
-| `lines` | `Line`, `Operator` | `vehicle_type` → `VehicleType`; `agency_code`, `agency_name` → `Operator` |
+| `lines` | `Line`, `Operator` | `vehicle_type` → `VehicleType`; `agency_code`, `agency_name` → `Operator`. Missing text, see below |
 | `path_segments` | `PathSegment` | `points` (JSON `[[lon, lat, height], …]`) → `Polyline`; `has_tunnel` → `hasTunnel` |
 | `trips` | `Trip` | `(service_date, trip_id)` → `TripKey`. `first_departure`, `last_arrival`, `stop_count` are for SQL only |
 | `stop_events` | `StopEvent`, `EventTime` | `scheduled_*`, `actual_*`, `*_status` → two `EventTime`s, converted by `ServiceDay`; `platform_sloid` → `Platform`; `next_segment_id` → `nextSegment` |
 | `station_day_stats` (view) | `StationDayStats` | |
 | *(none)* | `TripTimeline`, `Stop`, `Leg` | Built by `Trip` |
 | *(none)* | `Vehicle`, subclasses, `VehiclePosition` | Created when needed |
+
+**Missing line text.** Istdaten has no visible line for a few trips, e.g. special trains: on Azure
+(2026-11) the line `85:11:` (SBB, `TRAIN`) has `name` and `category` NULL, used by 2 trips in 10
+days. The data group keeps the NULL, since the source has no value and inventing one would be
+wrong, and keeps the trips, since they really ran. The backend fills in the text when it reads the
+line (`ReferenceDataMapper.toLine`):
+
+| Column NULL or blank | Becomes | Example |
+|---|---|---|
+| `category` | The vehicle type's label | `Train`, so the trip shows as `Train 35970` |
+| `name` | The category (after the line above) | `Train` |
+| `agency_code` | `unknown` | |
+| `agency_name` | The agency code | `11` |
 
 ---
 

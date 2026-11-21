@@ -74,6 +74,17 @@ class TripTest {
 	}
 
 	@Test
+	void namesATripWithoutVisibleLineByItsVehicleType() {
+		// What the repository builds when Istdaten has no line text (lines.name and category NULL).
+		Trip special = TripBuilder.trip("special").number("35970")
+				.on(TestNetwork.line("Train", "Train", VehicleType.TRAIN))
+				.stops(StopEventBuilder.at(AARAU).departs("10:00"), StopEventBuilder.at(BERN).arrives("10:30"))
+				.build();
+
+		assertThat(special.displayName()).isEqualTo("Train 35970");
+	}
+
+	@Test
 	void extraTripsAreNotPlannedAndCancelledTripsDidntHappen() {
 		Trip extra = TripBuilder.trip("x").extra()
 				.stops(StopEventBuilder.at(AARAU).departs("10:00"), StopEventBuilder.at(BERN).arrives("10:30")).build();

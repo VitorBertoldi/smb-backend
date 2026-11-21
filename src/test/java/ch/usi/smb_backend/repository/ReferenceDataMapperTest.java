@@ -32,12 +32,20 @@ class ReferenceDataMapperTest {
 	}
 
 	@Test
-	void fillsInMissingLineTextInsteadOfFailing() {
-		Line line = ReferenceDataMapper.toLine(lineRow("85:XYZ", null, " ", null, null));
+	void namesALineWithoutVisibleLineByItsVehicleType() {
+		Line line = ReferenceDataMapper.toLine(lineRow("85:11:", null, " ", null, null));
 
-		assertThat(line.name()).isEqualTo("85:XYZ");
-		assertThat(line.category()).isEqualTo("85:XYZ");
+		assertThat(line.name()).isEqualTo("Train");
+		assertThat(line.category()).isEqualTo("Train");
 		assertThat(line.operator()).isEqualTo(new Operator("unknown", "unknown"));
+	}
+
+	@Test
+	void keepsTheNameWhenOnlyTheCategoryIsMissing() {
+		Line line = ReferenceDataMapper.toLine(lineRow("85:11:S12", "S12", null, "SBB", "11"));
+
+		assertThat(line.name()).isEqualTo("S12");
+		assertThat(line.category()).isEqualTo("Train");
 	}
 
 	@Test
