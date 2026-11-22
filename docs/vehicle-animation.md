@@ -1,296 +1,144 @@
-# Moving vehicles on the map: a proposal for the front end
+# Moving a train on the map: the API, step by step
 
-How to animate every train, tram and boat with the backend API (`/api/v1`). The backend sends
-**keyframes**: where a vehicle leaves, where it arrives, when, and along which path. The front
-end owns the **clock** and works out every position between them, 60 times a second. There is no
-"where is vehicle X now" endpoint, and there doesn't need to be: positions follow from the
-keyframes with a little arithmetic.
+How the front end gets a vehicle moving with the backend API (`/api/v1`), following one real train
+through the real responses: **IC 712 St. Gallen → Zürich HB** on 20 Nov 2026, from the local copy
+of the data group's database (`docker compose up -d`, `./mvnw spring-boot:run`).
+
+The backend never sends "where is the train now". It sends **keyframes**: where a vehicle leaves,
+where it arrives, when, and along which path. The front end owns the **clock** and works out the
+position in between on every frame.
 
 ```
- backend (a few requests per minute)              front end (every frame)
- ───────────────────────────────────              ───────────────────────────────
- /stations   once     ─┐                          t = clock.serviceSeconds()
- /days       once      ├─> caches ──────────────> for each leg moving at t:
- /movements  per 15 min│                            share of time  f = (t - departS) / (arriveS - departS)
- /paths      new ids   ┘                            share of way   d = motion(f)
-                                                     position      = point at d × length along the path
+start         /days  ──>  /stations                          (once)
+per 15 min    /movements?date&from&to  ──>  /paths?ids=<new ids only>
+per frame     clock → time share → motion curve → point on the path → move the dot   (no network)
 ```
 
-## 1. The data
+## 1. `GET /api/v1/days`: which days have data
 
-| Request | When | What the animation uses |
-|---|---|---|
-| `GET /days` | At start | The dates with data. Pick one; locally there's only `2026-11-20` |
-| `GET /stations` | Once, cached | `id → location`, to park a vehicle at a station between two legs |
-| `GET /movements?date&from&to` | Per time window | The legs to animate (below) |
-| `GET /paths?ids=…` | For ids not seen yet, cached forever | The geometry of each path segment |
+Fetched once, at start.
 
-### One movement = one leg between two stops
+```json
+{"dates": ["2026-11-20"]}
+```
+
+**Use:** choose the day to play, here `2026-11-20`. Don't assume "today": the data is past days
+(locally only this one).
+
+## 2. `GET /api/v1/stations`: every station
+
+Fetched once at start and kept in memory (2,233 stations locally, about 280 KB).
+
+```json
+[
+  { "id": "8503000", "name": "Zürich HB",
+    "location": { "longitude": 8.5402123491, "latitude": 47.37817667422, "heightM": 407.7 } },
+  { "id": "8506302", "name": "St. Gallen",
+    "location": { "longitude": 9.36989666272, "latitude": 47.4231789499, "heightM": 669.6 } }
+]
+```
+
+**Use:** a `Map<id, location>`. Needed to place a vehicle **while it waits at a station**, between
+two legs, and to draw the stations.
+
+## 3. `GET /api/v1/movements?date=2026-11-20&from=08:00&to=08:15`: what moves in this window
+
+Fetched for every 15 minutes of playback, ahead of the clock. This window returns 6,369 legs; the
+IC 712's is:
 
 ```json
 {
-  "trip": { "date": "2026-11-20", "id": "85:11:712:001" },
+  "trip": { "date": "2026-11-20", "id": "ch:1:sjyid:100001:712-001" },
   "displayName": "IC 712",
   "vehicleType": "TRAIN",
-  "pathIds": [1, 2],
-  "fromStation": { "id": "8503000", "name": "Zürich HB" },
-  "toStation":   { "id": "8507000", "name": "Bern" },
-  "departS": 34390,
-  "arriveS": 37840,
+  "pathIds": [7868, 7756, 7754, 7752, 7746, 7457, 3447, 3419],
+  "fromStation": { "id": "8506302", "name": "St. Gallen" },
+  "toStation":   { "id": "8503000", "name": "Zürich HB" },
+  "departS": 29220,
+  "arriveS": 33720,
   "motion": "SMOOTH",
-  "delayS": 70,
-  "estimated": false
+  "delayS": null,
+  "estimated": true
 }
 ```
 
-| Field | Meaning for the animation |
+**Use:**
+
+| Field | Meaning |
 |---|---|
-| `trip` | Which vehicle. Legs with the same `trip` are the same vehicle, one after the other |
-| `departS`, `arriveS` | **Service seconds**: seconds since local midnight of `trip.date`. May go past 86,400 (24:00) for trips after midnight. The vehicle moves strictly between them |
-| `pathIds` | The path, in order. Join the segments' coordinates; **empty means a straight line** between the two stations |
-| `motion` | The curve from time to distance: `SMOOTH` (speeds up and slows down) or `LINEAR` (constant speed). Use exactly the formulas in section 3, the backend uses the same |
-| `fromStation`, `toStation` | Where it is before `departS` and after `arriveS` |
-| `delayS` | Seconds late leaving `fromStation` (negative: early); `null` when nothing was measured. For colour or labels, not for the position: the times are already the real ones |
-| `estimated` | The **path** is a guess (a straight line, or a segment marked estimated). Draw it differently if you like; the times are not affected |
-| `vehicleType`, `displayName` | Icon or model, and label (`IC 712`, `4`, `Train 35970`) |
+| `trip` | Which vehicle. All its legs share it |
+| `departS`, `arriveS` | **Service seconds**, seconds since local midnight of `trip.date`: it leaves St. Gallen at 29220 (08:07) and reaches Zürich at 33720 (09:22). Can go past 86,400 (24:00) for trips after midnight |
+| `pathIds` | The route: 8 segments **in order**. It passes 7 stations without stopping, so it is still one leg. Empty means a straight line between the two stations |
+| `motion` | The speed curve: `SMOOTH` (speeds up, brakes) or `LINEAR` (constant speed) |
+| `delayS` | Seconds late leaving `fromStation`; `null` when nothing was measured. For colour or labels only: the times are already the real ones |
+| `estimated` | The **path** is a guess (straight lines, phase 1). The times are not affected |
+| `displayName`, `vehicleType` | Label and icon |
 
-Facts worth knowing:
+A leg is returned by **every window it is moving in**: this one comes back in the 09:15–09:30
+window too. De-duplicate by `trip.id + departS`.
 
-- **The times are the real ones** (`ACTUAL`): measured where available, otherwise the plan.
-  Cancelled trips and stops are already left out.
-- **Legs only cover moving.** While a vehicle waits at a station, from the `arriveS` of one leg
-  to the `departS` of the next leg of the same trip, there is no movement: keep it at the station
-  (section 4).
-- **Stations passed without stopping don't split a leg.** `pathIds` then has several segments,
-  e.g. `[1, 2]` for Zürich → Aarau → Bern.
-- **Segments always point the right way.** A segment goes from its `fromStation` to its
-  `toStation`, and the backend only puts it in a leg going that way. Never reverse coordinates.
-- **Coordinates are `[longitude, latitude, heightM]`.** Height is 0 when unknown (phase 1 paths):
-  clamp those to the terrain instead of drawing them at sea level.
-- **Legs that take 0 seconds are left out** (nothing to animate).
+## 4. `GET /api/v1/paths?ids=7868,7756,7754,…`: the shape of the route
 
-### A window returns every leg moving at some moment inside it
+Fetched for the path ids not seen before (in batches of up to 200), then cached for the whole
+session: paths don't change.
 
-`/movements?from=08:00&to=08:15` returns every leg with `departS < 08:15` and `arriveS > 08:00`.
-A leg that crosses the boundary comes back in **both** neighbouring windows, so de-duplicate by
-`trip.date + trip.id + departS`. The window can be at most 3 hours, but keep it short: one hour
-of all of Switzerland without buses is about 23,000 legs and 8 MB.
+```json
+[
+  { "id": 7868, "fromStation": "8506302", "toStation": "8506210",
+    "network": "RAIL", "estimated": true, "hasTunnel": false,
+    "coordinates": [[9.369897, 47.423179, 0.0], [9.253051, 47.411832, 0.0]] },
+  { "id": 7756, "fromStation": "8506210", "toStation": "8506209",
+    "network": "RAIL", "estimated": true, "hasTunnel": false,
+    "coordinates": [[9.253051, 47.411832, 0.0], [9.189786, 47.415189, 0.0]] },
+  …
+  { "id": 3419, "fromStation": "8503006", "toStation": "8503000", … }
+]
+```
 
-## 2. The clock
+**Use:** join the 8 segments' `coordinates` in the order of `pathIds`, keeping each shared point
+once (the end of 7868 is the start of 7756). That is one polyline **from St. Gallen to Zürich
+HB**. Measure its length once, keeping the distance from the start to every point.
 
-The front end owns time. The backend never knows "now"; it only answers "what moves between
-`from` and `to`".
+- Coordinates are `[longitude, latitude, heightM]`. Segments always point in the direction of
+  travel: never reverse them.
+- `heightM` is `0.0` today: phase 1 paths have no heights. Clamp vehicles to the terrain, or they
+  are drawn underground. (The backend will soon fill these from the two stations' heights.)
+
+## 5. Every frame: no request, just arithmetic
+
+Say the clock shows **08:30**, which is `t = 30600`:
+
+```
+time share   f = (t − departS) / (arriveS − departS) = (30600 − 29220) / 4500 = 0.307
+way share    d = f² × (3 − 2f)      (SMOOTH; LINEAR is d = f)          = 0.224
+position     the point 22.4 % of the way along the joined polyline → move the dot there
+```
+
+The point is found by walking the polyline: the two points whose distances from the start
+surround `d × length`, then interpolating longitude, latitude and height between them.
 
 ```ts
-/** Playback time in service seconds of one day: pausable, seekable, any speed. */
-class PlaybackClock {
-  private baseS: number            // service seconds at the last (re)start
-  private baseMs = performance.now()
-  speed = 1                        // 60 = one minute per second
-  paused = false
-
-  constructor(startS: number) { this.baseS = startS }
-
-  serviceSeconds(): number {
-    if (this.paused) return this.baseS
-    return this.baseS + ((performance.now() - this.baseMs) / 1000) * this.speed
-  }
-  seek(seconds: number) { this.baseS = seconds; this.baseMs = performance.now() }
-  setSpeed(speed: number) { this.seek(this.serviceSeconds()); this.speed = speed }
+// runs on every frame (Cesium: viewer.scene.preRender)
+const t = clock.serviceSeconds()
+for (const leg of legsMovingAt(t)) {                                    // departS < t < arriveS
+  const f = (t - leg.departS) / (leg.arriveS - leg.departS)
+  const d = leg.motion === "SMOOTH" ? f * f * (3 - 2 * f) : f
+  const [lon, lat, h] = leg.path.pointAt(d * leg.path.lengthM)
+  dotFor(leg.trip).position = Cartesian3.fromDegrees(lon, lat, h)
 }
 ```
 
-To start at a wall-clock time, use `clockToMinutes("08:00") * 60` from `src/lib/api/time.ts`.
-"Live" (today, now) is `(Date.now() - localMidnight) / 1000`; it is off by an hour only on the
-two daylight-saving days.
+One frame later `t` is a little larger and the dot moves a little further. At 09:22 it reaches
+Zürich HB. If the trip has another leg, it **waits at Zürich's location** (from `/stations`) until
+that leg's `departS`: legs only cover moving, so without this a vehicle disappears at every stop.
 
-## 3. The position on a leg
+## Checklist
 
-Three steps, the same as the backend's `Leg.pointAt`:
-
-```ts
-const MOTION: Record<MotionProfile, (f: number) => number> = {
-  LINEAR: (f) => f,
-  SMOOTH: (f) => f * f * (3 - 2 * f),     // smoothstep: half the time is half the way
-}
-
-function positionOnLeg(leg: PreparedLeg, t: number): Coordinate {
-  const duration = leg.arriveS - leg.departS                 // > 0, zero-time legs never arrive
-  const timeShare = clamp((t - leg.departS) / duration, 0, 1)
-  const wayShare = MOTION[leg.motion](timeShare)
-  return leg.path.pointAt(wayShare * leg.path.lengthM)
-}
-```
-
-`leg.path` is the joined geometry, prepared **once** when the leg arrives, not every frame:
-
-```ts
-/** A polyline with the distance from its start to every point, so pointAt is a binary search. */
-class Polyline {
-  readonly lengthM: number
-  private readonly cumulativeM: number[]
-
-  constructor(readonly points: Coordinate[]) {                // [lon, lat, h]
-    this.cumulativeM = [0]
-    for (let i = 1; i < points.length; i++) {
-      this.cumulativeM.push(this.cumulativeM[i - 1] + distanceMetres(points[i - 1], points[i]))
-    }
-    this.lengthM = this.cumulativeM.at(-1) ?? 0
-  }
-
-  static join(segments: Coordinate[][]): Polyline {          // a shared joint is kept once
-    const points: Coordinate[] = []
-    for (const segment of segments) {
-      const first = points.length > 0 && samePoint(points.at(-1)!, segment[0]) ? 1 : 0
-      points.push(...segment.slice(first))
-    }
-    return new Polyline(points)
-  }
-
-  static straight(from: Location, to: Location): Polyline {
-    return new Polyline([toCoordinate(from), toCoordinate(to)])
-  }
-
-  pointAt(distanceM: number): Coordinate {
-    if (distanceM <= 0 || this.points.length === 1) return this.points[0]
-    if (distanceM >= this.lengthM) return this.points.at(-1)!
-    const end = firstIndexAbove(this.cumulativeM, distanceM)  // binary search
-    const start = end - 1
-    const share = (distanceM - this.cumulativeM[start]) / (this.cumulativeM[end] - this.cumulativeM[start])
-    return interpolate(this.points[start], this.points[end], share)   // lon, lat and h linearly
-  }
-}
-```
-
-`distanceMetres` already exists in `src/lib/osm/path.ts`. Linear interpolation of longitude and
-latitude is accurate enough between the closely spaced points of a path.
-
-## 4. One vehicle across its legs
-
-Group the legs by trip. At time `t` a trip is in exactly one of four states:
-
-| `t` is… | The vehicle | Draw at |
-|---|---|---|
-| Before its first known `departS` | Not started (or its earlier legs are in a window not loaded yet) | Hidden, or at `fromStation` if the leg is in view |
-| Inside a leg (`departS < t < arriveS`) | Moving | `positionOnLeg(leg, t)` |
-| Between two legs (`arriveS` of one ≤ `t` ≤ `departS` of the next) | Waiting at a station | The station's location |
-| After its last `arriveS` | Arrived | Hidden after a few seconds |
-
-```ts
-type VehicleTrack = { key: string; label: string; type: VehicleType; legs: PreparedLeg[] }  // legs by departS
-
-function positionOf(track: VehicleTrack, t: number, stations: Map<string, Station>) {
-  const i = lastIndexWhere(track.legs, (leg) => leg.departS < t)   // binary search
-  if (i < 0) return undefined                                       // not started
-  const leg = track.legs[i]
-  if (t < leg.arriveS) return positionOnLeg(leg, t)                 // moving
-  const next = track.legs[i + 1]
-  if (next && t <= next.departS) return stations.get(leg.toStation.id)?.location   // waiting
-  return t - leg.arriveS < 5 ? stations.get(leg.toStation.id)?.location : undefined  // arrived
-}
-```
-
-## 5. Loading windows ahead of the clock
-
-```ts
-const WINDOW_S = 15 * 60
-
-class MovementFeed {
-  private loadedUntil: number
-  private loading?: Promise<void>
-  readonly tracks = new Map<string, VehicleTrack>()     // trip key → track
-  private seenLegs = new Set<string>()                  // trip key + departS
-
-  /** Call every frame; it loads at most one window at a time. */
-  keepAhead(t: number, speed: number) {
-    const lookaheadS = Math.max(WINDOW_S / 2, speed * 20)   // 20 s of real time ahead
-    if (!this.loading && t + lookaheadS > this.loadedUntil) {
-      this.loading = this.load(this.loadedUntil, this.loadedUntil + WINDOW_S)
-        .finally(() => (this.loading = undefined))
-    }
-  }
-
-  private async load(fromS: number, toS: number) {
-    const movements = await listMovements({ date, from: toClockText(fromS), to: toClockText(toS) })
-    const newPathIds = movements.flatMap((m) => m.pathIds).filter((id) => !pathCache.has(id))
-    await loadPaths(newPathIds)                          // /paths in batches of 200, cached
-    for (const movement of movements) this.add(movement) // de-duplicate, prepare the polyline
-    this.loadedUntil = toS
-  }
-}
-```
-
-- `toClockText(s)` is `minutesToClock(Math.floor(s / 60))` from `time.ts` (it goes past `24:00`
-  on purpose, like the API).
-- **Seek** (the user jumps in time): clear `tracks` and `seenLegs`, set `loadedUntil` to the new
-  time rounded down to the window, and load. Legs that started before the window still arrive,
-  because a window returns every leg moving inside it.
-- **Forget** tracks whose last `arriveS` is more than a few minutes behind the clock, so memory
-  stays flat over a long session.
-- Cache the paths by id for the whole session: they don't change.
-
-## 6. Drawing in Cesium
-
-Thousands of vehicles at once: use **one** `PointPrimitiveCollection` (or `BillboardCollection`
-for icons) on `viewer.scene.primitives`, not one `Entity` per vehicle, and move the primitives in a
-single `preRender` callback.
-
-```ts
-const points = viewer.scene.primitives.add(new PointPrimitiveCollection())
-const drawn = new Map<string, PointPrimitive>()
-
-viewer.scene.preRender.addEventListener(() => {
-  const t = clock.serviceSeconds()
-  feed.keepAhead(t, clock.speed)
-  for (const track of feed.tracks.values()) {
-    const at = positionOf(track, t, stations)
-    let point = drawn.get(track.key)
-    if (!at) { if (point) point.show = false; continue }
-    point ??= addPoint(points, track)                       // colour by vehicleType
-    point.show = true
-    point.position = Cartesian3.fromDegrees(at[0], at[1], at[2], undefined, point.position)
-  }
-})
-```
-
-- **Heights:** when a path has height 0 (unknown), sample the terrain or set the point's
-  `heightReference` to clamp it to the ground. Real heights come with the phase 2 paths.
-- **Only what's visible:** later, skip tracks outside the camera's rectangle before computing
-  their position. A `bbox` filter on `/movements` is the backend's half of this (section 8).
-- **Clicks:** `scene.pick` returns the primitive; keep `primitive.id = track.key` to find the trip
-  and show its `displayName`, `delayS` and stations in the drawer.
-
-## 7. Where this fits in `d101_web`
-
-| File | Content |
-|---|---|
-| `src/lib/playback/clock.ts` | `PlaybackClock` |
-| `src/lib/playback/polyline.ts` | `Polyline`, `MOTION`, `positionOnLeg` |
-| `src/lib/playback/feed.ts` | `MovementFeed`: windows, de-duplication, path cache, tracks |
-| `src/lib/playback/vehicles.ts` | `positionOf`, the four states |
-| `src/components/vehicles-layer.tsx` | The Cesium collection and the `preRender` loop, given the viewer from `swiss-map.tsx` |
-| `src/lib/api/*` | Already there: `listMovements`, `listPaths` (batched), `loadStations`, `time.ts` |
-
-A first version in this order, each step visible on the map:
-
-1. **One fixed window, no clock:** load 08:00–08:15, draw each vehicle at the middle of its leg.
-2. **The clock and `positionOnLeg`:** vehicles move.
-3. **Waiting at stations:** the four states.
-4. **`MovementFeed`:** play for an hour without gaps; seek.
-5. **Speed control and the drawer on click.**
-
-`polyline.ts` and `vehicles.ts` are pure functions: test them with Vitest without a map
-(e.g. at `departS` the position is the first point, at the middle of a `SMOOTH` leg it is half the
-length, between two legs it is the station).
-
-## 8. Open questions for the front end
-
-1. **Filters.** Do you want the backend to filter `/movements` by `vehicleTypes` and by `bbox`
-   (only legs that touch the visible map)? Both shrink the responses a lot; tell us which first.
-2. **Window size.** Is 15 minutes right for your playback speeds? We can raise or lower the 3-hour
-   limit.
-3. **Live vs replay.** The data is a past day. Do you want "now" on the clock of that day, or a
-   free replay with a start time and speed?
-4. **Waiting at stations.** Should a vehicle that has arrived disappear at once, or stay a moment?
-5. **Anything missing** from a movement that you need for the drawer or the icons (platform, line
-   colour, operator)?
+- `/days` and `/stations` once; `/paths` only for new ids, cached.
+- `/movements` in 15-minute windows, loaded before the clock gets there; de-duplicate legs.
+- Group legs by `trip`: moving inside a leg, at the station between two legs, hidden before the
+  first and after the last.
+- Use exactly the `SMOOTH` and `LINEAR` formulas above: the backend uses the same.
+- Clamp to the terrain while path heights are `0.0`.
+- Many vehicles: one Cesium `PointPrimitiveCollection` (or `BillboardCollection`) and one
+  per-frame loop, not one `Entity` per vehicle.
