@@ -161,30 +161,38 @@ classDiagram
         +Operator operator
     }
     class Trip {
+        <<aggregate root>>
         +TripKey key
         +Line line
-        +String tripNumber
+        +Optional~String~ tripNumber
         +boolean cancelled
         +boolean extra
-        +timeline(TimeBasis) TripTimeline
+        +List~StopEvent~ stopEvents
+        +origin() Station
         +destination() Station
+        +displayName() String
+        +existsOn(TimeBasis) boolean
+        +timeline(TimeBasis) TripTimeline
     }
     class StopEvent {
         +int sequence
         +Station station
-        +Platform platform
-        +EventTime arrival
-        +EventTime departure
+        +Optional~Platform~ platform
+        +Optional~EventTime~ arrival
+        +Optional~EventTime~ departure
         +boolean cancelled
         +boolean passThrough
-        +PathSegment nextSegment
+        +Optional~PathSegment~ nextSegment
+        +stopsOn(TimeBasis) boolean
+        +arrivalOn(TimeBasis) ServiceTime
+        +departureOn(TimeBasis) ServiceTime
     }
     class EventTime {
         +ServiceTime scheduled
-        +ServiceTime actual
+        +Optional~ServiceTime~ actual
         +TimeStatus status
-        +delay() Delay
         +on(TimeBasis) ServiceTime
+        +delay() Optional~Delay~
     }
     class TripTimeline {
         +TimeBasis basis
@@ -193,11 +201,23 @@ classDiagram
         +isRunningAt(ServiceTime) boolean
         +stopAt(ServiceTime) Optional~Stop~
         +legAt(ServiceTime) Optional~Leg~
+        +nextStopAfter(ServiceTime) Optional~Stop~
+        +legsMovingBetween(ServiceTime, ServiceTime) List~Leg~
+    }
+    class Stop {
+        +StopEvent event
+        +ServiceTime arrival
+        +ServiceTime departure
+        +TimeBasis basis
+        +isAt(ServiceTime) boolean
+        +delay() Optional~Delay~
     }
     class Leg {
         +Stop from
         +Stop to
         +List~PathSegment~ segments
+        +Polyline path
+        +isMovingAt(ServiceTime) boolean
         +timeFraction(ServiceTime) double
         +pointAt(double) GeoPoint
     }
@@ -210,20 +230,25 @@ classDiagram
         +boolean estimated
         +boolean hasTunnel
     }
+    class VehicleFactory {
+        +create(Trip) Vehicle
+    }
     class Vehicle {
-        <<abstract>>
+        <<abstract sealed>>
         +Trip trip
-        +positionAt(ServiceTime, TimeBasis) VehiclePosition
+        +motionProfile() MotionProfile*
+        +movementsBetween(ServiceTime, ServiceTime, TimeBasis) List~Movement~
+    }
+    class Movement {
+        +Vehicle vehicle
+        +Leg leg
         +motionProfile() MotionProfile
     }
-    class VehiclePosition {
-        +VehicleStatus status
-        +TimeBasis basis
-        +GeoPoint location
-        +Station station
-        +Station nextStation
-        +Delay delay
-        +boolean estimated
+    class MotionProfile {
+        <<enumeration>>
+        SMOOTH
+        LINEAR
+        +apply(double timeFraction) double
     }
 
     Trip --> "1" Line
@@ -232,11 +257,17 @@ classDiagram
     StopEvent *-- "0..2" EventTime
     StopEvent --> "0..1" PathSegment
     Trip ..> TripTimeline : builds per basis
-    TripTimeline *-- "*" Leg
-    Leg --> "1..*" PathSegment
-    PathSegment --> "2" Station
+    TripTimeline *-- "2..*" Stop
+    TripTimeline *-- "1..*" Leg
+    Stop --> "1" StopEvent
+    Leg --> "2" Stop : from, to
+    Leg --> "0..*" PathSegment
+    PathSegment --> "2" Station : from, to
+    VehicleFactory ..> Vehicle : creates
     Vehicle --> "1" Trip
-    Vehicle ..> VehiclePosition : creates
+    Vehicle ..> Movement : creates
+    Movement --> "1" Leg
+    Vehicle ..> MotionProfile
     Vehicle <|-- Train
     Vehicle <|-- Tram
     Vehicle <|-- Bus
@@ -253,8 +284,16 @@ In words:
 - A `Trip` is facts only. Asked for a `TimeBasis`, it builds a **`TripTimeline`**: the stops it
   really makes on that basis and the legs between them. All "where and when" questions are
   answered by the timeline.
-- **Behaviour** lives in `Vehicle` and its subclasses, created from a `Trip` when needed and
-  never stored.
+- A `Stop` is a `StopEvent` read on one basis, with its times made consistent; a `Leg` runs
+  from one `Stop` to the next over the path segments between them (none: a straight line).
+- **Behaviour** lives in `Vehicle` and its subclasses, created by `VehicleFactory` from a `Trip`
+  when needed and never stored. The subclasses differ only in their `MotionProfile` (`Train`,
+  `Tram`, `Bus`, `Boat`: `SMOOTH`; `Funicular`, `CableCar`: `LINEAR`).
+- The API sends a `Movement` per leg (leg + motion profile): keyframes, not positions. The
+  frontend works out the position on every frame. `VehiclePosition` and `positionAt` come later
+  (section 6.5).
+- Value objects (`TripKey`, `ServiceTime`, `TimeBasis`, `Delay`, `GeoPoint`, `Polyline`,
+  `Operator`, `Platform`, the enums) are left out of the diagram; see section 6.
 
 ---
 
