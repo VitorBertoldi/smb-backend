@@ -13,13 +13,14 @@ import ch.usi.smb_backend.model.network.VehicleType;
 import ch.usi.smb_backend.repository.entity.LineEntity;
 import ch.usi.smb_backend.repository.entity.PathSegmentEntity;
 import ch.usi.smb_backend.repository.entity.StationEntity;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 /** Turns reference rows (stations, lines, path segments) into model objects. */
 final class ReferenceDataMapper {
 
-	/** Phase 1 paths may come without heights; the map then draws them at sea level. */
+	/** A station without elevation; path points without one take theirs from the stations. */
 	private static final double UNKNOWN_HEIGHT_M = 0;
 	private static final int LONGITUDE = 0;
 	private static final int LATITUDE = 1;
@@ -82,17 +83,43 @@ final class ReferenceDataMapper {
 				Boolean.TRUE.equals(row.getHasTunnel()));
 	}
 
-	/** A path with fewer than two points becomes the straight line between its stations. */
+	/**
+	 * A path with fewer than two points becomes the straight line between its stations. A point
+	 * without a height ({@code [lon, lat]}, as in every phase 1 path) gets one from the two stations'
+	 * elevations, in proportion to how far along the path it is: the start station's height at the
+	 * start, the end station's at the end.
+	 */
 	private static Polyline toPolyline(List<List<Double>> points, Station from, Station to) {
 		if (points == null || points.size() < MINIMUM_PATH_POINTS) {
 			return Polyline.straight(from.location(), to.location());
 		}
-		return Polyline.of(points.stream().map(ReferenceDataMapper::toGeoPoint).toList());
+		double[] distancesM = distancesAlong(points);
+		double lengthM = distancesM[distancesM.length - 1];
+		double startHeightM = from.location().heightM();
+		double endHeightM = to.location().heightM();
+		List<GeoPoint> located = new ArrayList<>();
+		for (int i = 0; i < points.size(); i++) {
+			List<Double> point = points.get(i);
+			double share = lengthM == 0 ? 0 : distancesM[i] / lengthM;
+			double heightM = point.size() > HEIGHT
+					? point.get(HEIGHT)
+					: startHeightM + (endHeightM - startHeightM) * share;
+			located.add(new GeoPoint(point.get(LONGITUDE), point.get(LATITUDE), heightM));
+		}
+		return Polyline.of(located);
 	}
 
-	private static GeoPoint toGeoPoint(List<Double> coordinates) {
-		double heightM = coordinates.size() > HEIGHT ? coordinates.get(HEIGHT) : UNKNOWN_HEIGHT_M;
-		return new GeoPoint(coordinates.get(LONGITUDE), coordinates.get(LATITUDE), heightM);
+	/** Distance from the first point to every point, along the ground. */
+	private static double[] distancesAlong(List<List<Double>> points) {
+		double[] distancesM = new double[points.size()];
+		for (int i = 1; i < points.size(); i++) {
+			distancesM[i] = distancesM[i - 1] + groundPoint(points.get(i - 1)).distanceTo(groundPoint(points.get(i)));
+		}
+		return distancesM;
+	}
+
+	private static GeoPoint groundPoint(List<Double> point) {
+		return new GeoPoint(point.get(LONGITUDE), point.get(LATITUDE), UNKNOWN_HEIGHT_M);
 	}
 
 	private static Station requiredStation(Map<StationId, Station> stations, String id, PathSegmentEntity row) {

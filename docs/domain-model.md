@@ -955,7 +955,7 @@ Each case is handled in exactly one place. Sizes are to measure on the first gol
 |---|---|---|
 | `stations` | `Station` | `station_id` → `StationId`; `longitude`, `latitude`, `elevation` → `GeoPoint`; `is_underground` → `Level` |
 | `lines` | `Line`, `Operator` | `vehicle_type` → `VehicleType`; `agency_code`, `agency_name` → `Operator` |
-| `path_segments` | `PathSegment` | `points` (JSON `[[lon, lat, height], …]`) → `Polyline`; `has_tunnel` → `hasTunnel` |
+| `path_segments` | `PathSegment` | `points` (JSON `[[lon, lat, height], …]`) → `Polyline`; `has_tunnel` → `hasTunnel`. A point without height (all phase 1 paths) takes it from the two stations' `elevation`, in proportion to the distance along the path; fewer than 2 points is the straight line between the stations |
 | `trips` | `Trip` | `(service_date, trip_id)` → `TripKey`. `first_departure`, `last_arrival`, `stop_count` are for SQL only |
 | `stop_events` | `StopEvent`, `EventTime` | `scheduled_*`, `actual_*`, `*_status` → two `EventTime`s, converted by `ServiceDay`; `platform_sloid` → `Platform`; `next_segment_id` → `nextSegment` |
 | `station_day_stats` (view) | `StationDayStats` | |

@@ -41,6 +41,10 @@ Fetched once at start and kept in memory (2,233 stations locally, about 280 KB).
 **Use:** a `Map<id, location>`. Needed to place a vehicle **while it waits at a station**, between
 two legs, and to draw the stations.
 
+`heightM` is the station's official elevation (atlas Service Points, `stations.elevation`). The
+paths in step 4 take their heights from it too. The database stores it as a 4-byte float, so it
+comes out as `669.5999755859375` for 669.6 m: round it if you show it.
+
 ## 3. `GET /api/v1/movements?date=2026-11-20&from=08:00&to=08:15`: what moves in this window
 
 Fetched for every 15 minutes of playback, ahead of the clock. This window returns 6,369 legs; the
@@ -86,14 +90,20 @@ session: paths don't change.
 [
   { "id": 7868, "fromStation": "8506302", "toStation": "8506210",
     "network": "RAIL", "estimated": true, "hasTunnel": false,
-    "coordinates": [[9.369897, 47.423179, 0.0], [9.253051, 47.411832, 0.0]] },
+    "coordinates": [[9.369897, 47.423179, 669.6], [9.253051, 47.411832, 637.9]] },
   { "id": 7756, "fromStation": "8506210", "toStation": "8506209",
     "network": "RAIL", "estimated": true, "hasTunnel": false,
-    "coordinates": [[9.253051, 47.411832, 0.0], [9.189786, 47.415189, 0.0]] },
+    "coordinates": [[9.253051, 47.411832, 637.9], [9.189786, 47.415189, 610.7]] },
   …
-  { "id": 3419, "fromStation": "8503006", "toStation": "8503000", … }
+  { "id": 3419, "fromStation": "8503006", "toStation": "8503000",
+    "network": "RAIL", "estimated": true, "hasTunnel": false,
+    "coordinates": [[8.54414, 47.41153, 441.7], [8.540212, 47.378177, 407.7]] }
 ]
 ```
+
+(Heights rounded here; the API sends them as in step 2.) The route goes down from St. Gallen
+(669.6 m) through Gossau (637.9 m) and Flawil (610.7 m) to Zürich Oerlikon (441.7 m) and Zürich HB
+(407.7 m).
 
 **Use:** join the 8 segments' `coordinates` in the order of `pathIds`, keeping each shared point
 once (the end of 7868 is the start of 7756). That is one polyline **from St. Gallen to Zürich
@@ -101,8 +111,14 @@ HB**. Measure its length once, keeping the distance from the start to every poin
 
 - Coordinates are `[longitude, latitude, heightM]`. Segments always point in the direction of
   travel: never reverse them.
-- `heightM` is `0.0` today: phase 1 paths have no heights. Clamp vehicles to the terrain, or they
-  are drawn underground. (The backend will soon fill these from the two stations' heights.)
+- **Where the heights come from.** The data group's `path_segments.points` holds
+  `[lon, lat]` or `[lon, lat, height]`. Phase 1 paths have no height, so the backend fills it from
+  the two stations' elevations: the start station's height at the first point, the end station's
+  at the last, and points in between in proportion to how far along they are. A height the data
+  does have is sent as it is. Every point always has three numbers.
+- **The heights are still a straight line** between two stations: on a hilly route the vehicle
+  passes through hills or floats above valleys. Clamp vehicles to the terrain until the phase 2
+  paths (real geometry and heights from OpenStreetMap) arrive.
 
 ## 5. Every frame: no request, just arithmetic
 
@@ -115,7 +131,8 @@ position     the point 22.4 % of the way along the joined polyline → move the 
 ```
 
 The point is found by walking the polyline: the two points whose distances from the start
-surround `d × length`, then interpolating longitude, latitude and height between them.
+surround `d × length`, then interpolating longitude, latitude and height between them. On the first
+segment, St. Gallen (669.6 m) → Gossau (637.9 m), a train halfway along is at about 653.8 m.
 
 ```ts
 // runs on every frame (Cesium: viewer.scene.preRender)
@@ -139,6 +156,7 @@ that leg's `departS`: legs only cover moving, so without this a vehicle disappea
 - Group legs by `trip`: moving inside a leg, at the station between two legs, hidden before the
   first and after the last.
 - Use exactly the `SMOOTH` and `LINEAR` formulas above: the backend uses the same.
-- Clamp to the terrain while path heights are `0.0`.
+- Path heights are the stations' heights joined by straight lines: clamp to the terrain until the
+  phase 2 paths arrive.
 - Many vehicles: one Cesium `PointPrimitiveCollection` (or `BillboardCollection`) and one
   per-frame loop, not one `Entity` per vehicle.
