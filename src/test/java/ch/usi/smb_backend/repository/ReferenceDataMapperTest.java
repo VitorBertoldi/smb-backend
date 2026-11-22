@@ -1,6 +1,7 @@
 package ch.usi.smb_backend.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 
 import ch.usi.smb_backend.model.geo.GeoPoint;
 import ch.usi.smb_backend.model.network.Level;
@@ -12,6 +13,7 @@ import ch.usi.smb_backend.model.network.Station;
 import ch.usi.smb_backend.model.network.StationId;
 import ch.usi.smb_backend.repository.entity.LineEntity;
 import ch.usi.smb_backend.repository.entity.PathSegmentEntity;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -72,8 +74,47 @@ class ReferenceDataMapperTest {
 		assertThat(segment.network()).isEqualTo(NetworkType.valueOf(network));
 	}
 
+	@Test
+	void givesAPhase1PathTheHeightsOfItsStations() {
+		PathSegment segment = segment(List.of(List.of(8.0, 47.0), List.of(8.3, 47.0)));
+
+		assertThat(segment.geometry().points()).extracting(GeoPoint::heightM).containsExactly(400.0, 700.0);
+	}
+
+	@Test
+	void givesAPointWithoutHeightTheStationHeightsInProportionToTheDistance() {
+		// Same latitude: the middle point is a third of the way along.
+		PathSegment segment = segment(List.of(List.of(8.0, 47.0), List.of(8.1, 47.0), List.of(8.3, 47.0)));
+
+		assertThat(segment.geometry().points().get(1).heightM()).isCloseTo(500.0, within(0.01));
+	}
+
+	@Test
+	void keepsTheHeightsThePathHas() {
+		PathSegment segment = segment(List.of(List.of(8.0, 47.0, 410.0), List.of(8.3, 47.0, 690.0)));
+
+		assertThat(segment.geometry().points()).extracting(GeoPoint::heightM).containsExactly(410.0, 690.0);
+	}
+
+	/** A segment from a station at 400 m (lon 8.0) to one at 700 m (lon 8.3). */
+	private static PathSegment segment(List<List<Double>> points) {
+		Station low = station("8500001", 8.0, 47.0, 400);
+		Station high = station("8500002", 8.3, 47.0, 700);
+		PathSegmentEntity row = BeanUtils.instantiateClass(PathSegmentEntity.class);
+		ReflectionTestUtils.setField(row, "segmentId", 1);
+		ReflectionTestUtils.setField(row, "fromStationId", "8500001");
+		ReflectionTestUtils.setField(row, "toStationId", "8500002");
+		ReflectionTestUtils.setField(row, "network", "RAIL");
+		ReflectionTestUtils.setField(row, "points", points);
+		return ReferenceDataMapper.toSegment(row, Map.of(low.id(), low, high.id(), high));
+	}
+
 	private static Station station(String id, double longitude, double latitude) {
-		return new Station(new StationId(id), "ch:1:sloid:" + id, id, new GeoPoint(longitude, latitude, 0), Level.UNKNOWN);
+		return station(id, longitude, latitude, 0);
+	}
+
+	private static Station station(String id, double longitude, double latitude, double heightM) {
+		return new Station(new StationId(id), "ch:1:sloid:" + id, id, new GeoPoint(longitude, latitude, heightM), Level.UNKNOWN);
 	}
 
 	private static LineEntity lineRow(
